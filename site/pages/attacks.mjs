@@ -69,6 +69,20 @@ export default {
         ],
       },
       {
+        title: "Cheating on a trade",
+        items: [
+          attack({ id: "double-sale", name: "Sell one box twice", tone: "lose", tries: "Both sign a trade offline, then the giver sells the same box to someone else, who reaches the issuer first.", caught: "Without a lock nothing can stop it offline, so the status was only <code>accepted</code>. The trade that lost gets back the one that won.", outcome: "Two trades the giver signed for overlapping windows: proof. With a lock, the other trade is refused." }),
+          attack({ id: "stale-sale", name: "Sell a box you already sold", tone: "void", tries: "Show an old copy of a box that moved on yesterday.", caught: "The book settles each revision once, and only a lock shows offline that a box is current.", outcome: "Refused as spent." }),
+          attack({ id: "peek-sell", name: "Look inside, then sell it sealed", tone: "void", tries: "Open a mystery box, see it is junk, and trade it on as sealed.", caught: "A box given sealed must never have been claimed, and a lock says whether it was.", outcome: "Refused as opened." }),
+          attack({ id: "undo-locked", name: "Undo a locked trade", tone: "void", tries: "Trade the box elsewhere, open it, rewrite it or lock it again before the counterparty submits.", caught: "Under a lock the book refuses every one of them.", outcome: "The locked trade settles before its deadline." }),
+          attack({ id: "renegotiate", name: "Settle the older version", tone: "void", tries: "Both signed a locked trade, then a better one for the same boxes. Settle whichever suits you, and let the other fail.", caught: "A locked box moves only in a trade that names its reservation, and a device signs one trade per reservation.", outcome: "The second version is never locked, and cannot move the box while the lock lasts." }),
+          attack({ id: "replay-lock", name: "Show a used lock again", tone: "void", tries: "Show the counterparty a lock that an earlier trade used, with an old copy of the box.", caught: "The device spent its reservation on that earlier trade, so the lock does not count.", outcome: "Only accepted, and the book refuses it as spent." }),
+          attack({ id: "rewrite-back", name: "Rewrite a sold box back", tone: "void", tries: "Ask for an account recovery, so the issuer rewrites every box from your old copies, including the ones you sold.", caught: "The book refuses a rewrite that starts below the revision a trade left.", outcome: "Refused as stale." }),
+          attack({ id: "half-trade", name: "Settle half a trade", tone: "void", tries: "Get your side delivered and the other side refused.", caught: "The book checks every box before it moves any.", outcome: "All of it, or none." }),
+          attack({ id: "free-option", name: "Sign last and wait", tone: "limit", tries: "Keep your signature back, and settle only if prices move your way.", caught: "Someone always signs first: no protocol makes an exchange fair.", outcome: "Not stopped. The option ends when the trade expires, so keep windows short." }),
+        ],
+      },
+      {
         title: "Cheating on caps",
         items: [
           attack({ id: "over-cap", name: "Make more than the cap", tone: "lose", tries: "The issuer mints an 11th of 10.", caught: "A serial above the cap fails <code>OpenItem</code>, and two boxes with one serial are signed.", outcome: "Proof of fraud, once holders compare." }),

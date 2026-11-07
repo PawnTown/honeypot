@@ -1,9 +1,9 @@
 # The Honeypot protocol (draft)
 
-Status: draft, 2026-11-04. Not audited. The core is implemented in `go/`, pinned
+Status: draft, 2026-11-06. Not audited. Implemented in `go/` and `dart/`, pinned
 by `vectors/`. Scope: any system that hands out sealed contents, such as game
-loot, collectibles, coupons or mystery rewards. What a box holds and what
-opening it grants is up to the application.
+loot, collectibles, coupons or mystery rewards, and lets players own and trade
+them. What a box holds and what opening it grants is up to the application.
 
 ## Goal
 
@@ -19,6 +19,12 @@ A **blueprint** publishes what a box can hold and how likely each item is, with 
 optional cap on how many of an item will ever exist. A box drawn from it gets an
 item with exactly those odds, and a player who takes part in the draw can prove
 afterwards that the issuer did not choose the item.
+
+A box can belong to a **holder**, a key on the player's device, and two holders
+can **trade** boxes, all or nothing, signing offline if need be. A trade is
+final only once the issuer settles it, and a device always knows how far a
+trade has come: signed by both, locked so that it cannot fail, or settled. See
+"Trading".
 
 The protocol is post-quantum safe. See "Post-quantum".
 
@@ -54,6 +60,8 @@ issuer                                         player, or anyone
 | this key belongs to this box | | yes |
 | this key opens no other box | | yes |
 | these properties are still the latest | no | no: the ledger does, see "Old revisions" |
+| who holds it, so who alone can trade it | yes | yes |
+| that a trade of it will go through | no | no: a lock does until it expires, a receipt for good, see "Trading" |
 | the box was opened only once | no | no: the ledger does, see "One time" |
 | when it was sealed | no | no: signatures say what, never when |
 | the item follows from the published odds | no | yes, for a drawn box |
@@ -85,8 +93,9 @@ it).
 
 | Who | Holds | Can |
 |---|---|---|
-| issuer | main key | seal boxes, rewrite properties, derive any open key |
-| player, game, anyone | public key | verify a box, read its properties, check a key, open with a key |
+| issuer | main key | seal boxes, rewrite properties, derive any open key, lock and settle trades |
+| player's device | a holder key, see "Holders" | sign trades of the boxes it holds |
+| player, game, anyone | public key | verify a box, read its properties, check a key, open with a key, check a trade |
 
 Rotate the main key per season or per series. Whoever has a main key can read
 every box sealed under it, seal new ones and rewrite any property, so its reach
@@ -405,9 +414,10 @@ Entries are sorted by the bytes of their name, with no duplicates and no empty
 names, at most 255 of them. Values are text, so any tool can show them. Decoding
 rejects anything else, so properties have one byte form.
 
-The protocol knows one name, **`userId`**: a box that has it goes to that user
-only (see "Opening"). A box without it goes to whoever claims it first. All other
-names are up to the series profile.
+The protocol knows two names. **`userId`**: a box that has it goes to that user
+only (see "Opening"). **`holder`**: a box that has it belongs to a holder key,
+which alone can trade it (see "Holders"). A box with neither goes to whoever
+claims it first. All other names are up to the series profile.
 
 | | `series`, `meta` | properties |
 |---|---|---|
@@ -448,7 +458,9 @@ alone can. If it matters, the check needs newer information:
 |---|---|
 | the issuer releasing a key | the ledger refuses a revision below the one on record, built into `Release` |
 | anyone holding two copies | the higher revision of the same `box_id` wins (`Supersedes`) |
-| a service acting on a property, such as a trade | asks the issuer or the ledger for the current revision of `box_id` |
+| a trade | the book settles a box only at the revision on record, see "Settling" |
+| a service acting on a property | asks the issuer or the ledger for the current revision of `box_id` |
+| an offline device about to trade | a lock: the issuer's word, from the ledger, that the box is current and stays so, see "Locks" |
 | an offline device | a profile can add an `expires` property and re-sign regularly, which limits the window but does not close it |
 
 Treat a property read from a box alone as "true at some point". Two signed copies
@@ -490,8 +502,9 @@ The issuer derives the open key when asked. The rules:
    committing to anything. A box that arrives only after the purchase proves
    nothing about what was bought.
 2. **The claim before the key.** The issuer verifies the signature, checks that
-   `userId`, if the box has one, is the one asking, checks the application's rules,
-   records the claim, and only then derives the key.
+   `userId` or `holder`, if the box has one, is the one asking, checks the
+   application's rules, records the claim, and only then derives the key. A box
+   under a lock cannot be claimed (see "Locks").
 3. **A retry is safe.** The same owner asking again gets the same key, since it
    is derived and not used up. A lost response costs nothing.
 
@@ -540,6 +553,453 @@ Identify a box by `box_id`, never by its bytes or its signature. Both change wit
 every rewrite, and a dishonest signer can make a second valid signature for one
 box, which must not count as a second box.
 
+## Holders
+
+A box can belong to a key instead of an account. A **holder** is an ML-DSA-65
+key pair made on the player's device from 32 bytes of a CSPRNG, which never
+leave it:
+
+```
+holder_seed = KDF(secret, "HPHSGN01")            ML-DSA-65 seed (FIPS 204)
+holder_id   = SHA-256("HPHLD001" | holder public key)
+```
+
+The property **`holder`** gives a box to a holder. Its value is `holder_id` as
+64 lowercase hex digits. The issuer sets it like any other property: when it
+seals or draws the box, or in a rewrite. The application registers which
+holder public key belongs to which account. A box with a `holder`:
+
+- **can be traded,** if it has no `userId` as well. A trade moves `holder`, and
+  a `userId` left behind would still claim the box, so a box with both is
+  refused.
+- **is released to that holder only.** `Release` compares `holder` with the
+  claimant as it compares `userId`; the application authenticates the
+  claimant as the account that holds the key.
+
+A holder key signs trades and nothing else. Its signatures use the ML-DSA
+context `HPTRD001`, so even a key an application also used for something
+else, against this rule, cannot be made to sign a trade there.
+
+One holder key per account, on one device, is simplest. A lost device means a
+new key: the issuer rewrites the old holder's boxes to the new one (see "What
+trading cannot do").
+
+**Opening a held box reveals it; it grants nothing by itself.** What the box
+holds belongs to whoever holds the box: the `holder` at the revision on
+record. The claim still records who opened it first, so that a box given
+sealed is known to be sealed, and a later holder gets the open key with the
+trade, not from `Release`. A series that grants something used up on opening,
+such as a coupon, should not let a box be traded once opened.
+
+## Trading
+
+A trade is two holders exchanging boxes, all or nothing. Both sign it, offline
+if need be, and the issuer settles it when either of them is online. It is how
+a holder moves a box.
+
+```
+holder A                         holder B                          issuer
+  terms: the boxes, a window,
+  a memo
+  sign(trade)  ---- trade, A's boxes ---->
+                                   assess: checks out
+                                   sign(trade)
+               <--- B's signature, B's boxes
+                    ... either of them, once online ...  -------->  settle
+                                                                    book: every box
+                                                                    moves, or none
+               <---------------- receipt, the boxes re-signed ----
+```
+
+### The trade
+
+```
+trade_body = "HPTRD001" | not_before u64 | expires u64 | holder A [32] | holder B [32]
+             | memo (u16 length + UTF-8) | count u8 | give...
+give       = box_id [32] | revision u32 | from u8
+             | opened u8 | open_key [32] if opened
+             | reserved u8 | reservation [32] if reserved
+trade_id   = SHA-256(trade_body)
+
+trade      = trade_body | signature of A | signature of B
+signature  = 0x00                                            none yet
+           | 0x01 | holder public key [1952] | sig [3309]     ML-DSA-65 over trade_body,
+                                                             context "HPTRD001"
+```
+
+- **`from`** is 0 if A gives the box to B, and 1 for the other way. One side may
+  give nothing, for a gift or for something paid outside the system, but at
+  least one box changes hands, and at most 255.
+- **Gives are sorted by `box_id`,** with no box twice. A and B differ, and
+  `not_before < expires`. Times are unix seconds, at most 2^53 - 1, so every
+  language reads them exactly. Every flag is 0 or 1. Decoding rejects anything
+  else, so a trade has one byte form.
+- **The window** `[not_before, expires)` is when the trade can settle, by the
+  issuer's clock. A signature binds its holder for the whole window.
+- **The revision** names the exact state of a box, the properties the receiver
+  saw. The trade settles only if every box is still at its revision.
+- **Sealed or opened.** A box given sealed (`opened` = 0) must never have been
+  claimed: the book refuses the trade otherwise, so nobody can sell a box as a
+  mystery after looking inside. A box that was opened goes with its open key,
+  which anyone checks against `key_commit`, so the receiver sees what it is
+  before signing.
+- **The reservation** is that of the box's lock, if the trade relies on one
+  (see "Locks"). A locked box moves only in a trade that names its lock's
+  reservation.
+- **The memo** is anything else the two agreed, such as "B pays A 5 EUR". Both
+  sign it, and nothing checks it: it is a record for a dispute, not a promise
+  the protocol keeps.
+- **The boxes travel with the trade.** It names them; each giver hands over
+  their boxes as they hold them, so the other side can verify them against the
+  issuer's key, offline. Locks travel the same way.
+
+Signatures leave `trade_id` as it is, so every copy of a trade has one id.
+
+### Status
+
+What a device can tell from what it holds, with no issuer to ask (`Assess`):
+
+| Status | The device holds | Can it still fail? | Hand anything over outside the system? |
+|---|---|---|---|
+| `draft` | the trade, unsigned | | no |
+| `offered` | one signature | yes: the other side may never sign | no |
+| `accepted` | both signatures, but not locked, or the window has not begun | **yes**, see below | **no** |
+| `locked` | both signatures, an open window, and for every box a lock that counts on this device | only if it does not reach the issuer before the deadline, or the issuer refuses, which shows | yes, if it will be online before the deadline |
+| `settled` | the issuer's receipt | no: final | yes |
+| `expired` | a trade past `expires`, and no receipt | it settled in time, or it never will: only the issuer can say | |
+
+When a trade reaches the issuer, the answer is a receipt, or a refusal with its
+reason (see "Settling"): **failed**.
+
+`accepted` is the honest word for two signatures offline: both sides agreed,
+and nothing yet stops a box from moving first. Until it settles, it fails if:
+
+- the giver trades a box in it to someone else, and that trade settles first.
+  If the two windows overlap, the two signed trades are proof (see "Trading a
+  box twice");
+- the box had moved on before the trade was made, and the giver showed an old
+  copy. No proof: the giver may not have known that an earlier trade settled;
+- the giver opens a box it gave sealed;
+- the issuer rewrites a box, for instance in an account recovery;
+- a box is locked for someone else until the window is over.
+
+None of this can happen to a trade that is `locked` on a device that follows
+"The device". A device shows `accepted` as **not final**, and never as done.
+
+Offline, nothing better than a lock is possible. Two devices that share no
+state cannot stop a holder from signing one box away twice; only something
+that both trust and that keeps state can, and offline that has to be arranged
+in advance. That is a lock.
+
+### Locks
+
+A lock is the issuer's promise, made online and in advance, that a box goes to
+one counterparty, in one trade, or to nobody, until it expires.
+
+```
+lock = "HPLCK001" | key_id u8 | box_id [32] | revision u32 | holder [32]
+       | counterparty [32] | reservation [32] | expires u64 | opened u8 | sig     ML-DSA-65
+```
+
+The **reservation** is 32 random bytes the counterparty's device makes and
+keeps (see "The device"), and sends to the holder in advance. The holder asks
+for the lock under it, and the application authenticates the holder, as for
+`Release`. The issuer verifies the box and its `holder`, and the book records
+the lock if the box is at that revision and has no unexpired lock. Then, until
+`expires` by the book's clock:
+
+- the box moves only in a trade that gives it to `counterparty` and names the
+  reservation;
+- nobody can claim the box. A claim already on record still gets its answer,
+  so a lost response can be retried;
+- nobody can rewrite it, not even the issuer's own tools;
+- nobody can lock it again, for anyone, under any other reservation.
+
+Asking again for the same counterparty and reservation keeps the later expiry:
+a lock someone may already rely on is never shortened. The trade that settles
+uses the lock up.
+
+The lock is signed under the box's own `key_id`, and states what no copy of a
+box can prove offline (see "Old revisions"): the box is at this revision, with
+this holder, and it was or was not opened.
+
+Why the reservation: a lock for a counterparty alone would let another trade
+with the same counterparty use it up, such as an earlier version of the same
+deal, or an old trade shown again. With a reservation, every trade that can
+move the box during the lock names it, and a device signs at most one of them.
+
+A **lock counts** on a device for a give if it verifies, is under the box's
+`key_id`, names the box at the trade's revision, the giver as holder, the
+receiver as counterparty, the reservation the give names, expires after now,
+and that reservation is one the device may spend on this trade. A trade is
+**locked** on that device if both signed it, `not_before <= now`, and a lock
+counts for every box in it. Its **deadline** is the earliest of those expiries
+and `expires`. A lock that verifies and says a box given sealed was opened
+means the trade can never settle.
+
+Two players who plan to trade at a club with no network exchange reservations
+and lock their boxes for each other at home, until midnight. At the club they
+sign offline and both devices show `locked`, so a payment in cash is safe.
+Either of them submits before midnight. The cost: each box is held for that
+one counterparty and that one trade until the lock expires, whether they trade
+or not.
+
+### The device
+
+The protocol's offline promises rest on a few rules that a holder's device
+follows for itself. `Assess` cannot see past what it is given, so the
+application has to keep these. `margin` is the clock skew the application
+allows, an hour, say.
+
+1. **Check before signing.** `Assess` must not fail, and the window must start
+   near now: `now - margin <= not_before <= now + margin`.
+2. **Never sign what would be proof against you.** For every trade the device
+   signed and still keeps, `Equivocates(new, kept)` must be false: no trade
+   that gives one of the same boxes, at the same revision, to someone else,
+   for a window that overlaps. Not even after the kept one was refused. This
+   is exactly the condition of the proof, so a device that follows it can
+   never be framed.
+3. **One trade per reservation, spent before signing.** The device keeps a
+   **store** of reservations: those it made, for others to lock under, and
+   those of the locks it took. Each is unspent, or spent on one trade. It signs
+   a trade that names a reservation only if that reservation is in its store
+   and unspent or spent on this trade, and it records the spend, durably and
+   in one step with that check, before the signature leaves the device.
+   `Assess` gets the reservations the trade may spend, and a lock counts only
+   under one of them.
+4. **The store and the holder secret stay on the device.** Keep both in
+   storage that is neither backed up nor synced nor carried over to a new
+   phone (on iOS a keychain item that is "this device only", on Android a
+   keystore key and a directory left out of backups). A restored or new
+   device then has a new holder key and an empty store: it sees nothing as
+   locked, which is safe, where a store restored from an old backup could
+   count a reservation it already spent.
+5. **Keep every signed trade, its boxes and its locks** until `margin` after it
+   expires, and the receipt for good. Rule 2 needs them, and rule 1 makes
+   anything older irrelevant: a new trade cannot start before `now - margin`.
+6. **A fresh reservation for every counterparty and every deal,** and no lock
+   taken under a reservation that is already in the store. A spent reservation
+   stays spent even if the other side never signs, and its boxes stay locked
+   until the lock expires.
+7. **Submit, and keep at it.** Every trade both signed goes to the issuer as
+   soon as the device is online, and again after every failure that a retry
+   can get past, until there is a receipt or a refusal for good. Both sides
+   submit; settling twice is harmless. A trade that expired with no receipt
+   is asked about, since only the issuer knows whether it settled.
+8. **Hold what is not settled.** Until a trade has its receipt or a refusal
+   for good, the device shows it as not verified by the issuer, whatever its
+   status. What it gives stays reserved: never offered elsewhere, never opened
+   if given sealed. What it receives shows as incoming and cannot be used or
+   traded on; its signed copies still name the giver anyway. A refusal returns
+   both sides to where they were.
+
+Why each matters: without 3, a device could be shown a lock that a trade it
+signed earlier already used, or sign two versions of one deal, and either one
+could settle. Without 4, a reinstalled device would trust reservations it may
+have spent. Without 1, 2 and 5, an honest holder could sign what reads as a
+double sale. Without 7, an `accepted` trade stays open to a double sale for longer
+than it has to, and a `locked` one can miss its deadline. Without 8, a player
+could use or pass on something the trade may still take back.
+
+### Settling
+
+```
+settle(trade, boxes):
+  verify as Assess does, and both signatures are present
+  book, atomically:
+    the trade is on record: return when it settled
+    not_before <= now < expires, by the book's clock
+    every box, before changing anything:
+      every box that moved on from its revision: spent, with the trade that moved each
+      a lock the move does not match, by receiver and reservation: locked
+      given sealed, but claimed: opened
+    every box: revision + 1, lock removed, (box_id, revision) -> trade_id
+    keep the trade as signed, and now
+  every box re-signed: revision + 1, holder = the receiver, nothing else changed
+  receipt = "HPRCT001" | key_id u8 | trade_id [32] | settled_at u64 | sig     ML-DSA-65
+```
+
+- **All or nothing.** The book checks every box before it touches any.
+- **Once.** A trade on record returns when it settled, so a retry, or both
+  sides submitting, gives the same receipt and the same boxes: signatures are
+  deterministic and the next revision is exactly one up.
+- **Final.** The book refuses any rewrite that starts from a revision below the
+  one a trade left the box at, so no tool working from an old copy can undo a
+  trade. Rewrites among themselves still retry from an old base, as before.
+- **Several keys.** One trade can mix boxes of several `key_id`s if one book
+  holds them all, as after a rotation. Each box is re-signed under its own key.
+  The receipt is signed under the key of the trade's first box, so it comes
+  from an issuer the boxes already trust.
+- **What changes** is `holder` and the revision. The contents, `box_id` and the
+  open key stay. A box received can be traded on once the trade settled, not
+  before: until then its signed copy still names the giver.
+- **The receipt is final.** An online party hands it and the re-signed boxes to
+  the other, who can verify both offline: `settled`.
+
+| Refusal | Why | Again? |
+|---|---|---|
+| early | before `not_before` | later, within the window |
+| expired | at or after `expires` | never |
+| locked | a box is locked for someone else, or under another reservation | after that lock, within the window |
+| opened | a box given sealed has been claimed | never |
+| spent | boxes moved on first. The book lists each, with the trade that moved it if a trade did | never |
+| equivocation | spent, and one of those trades was signed by the same holder for an overlapping window, to someone else: proof | never |
+
+The book lists every box that moved on, not only the first, so a proof is never
+hidden behind a box that moved for another reason.
+
+### Trading a box twice
+
+The case that matters most: A and B both sign, and A then sells the same box to
+C.
+
+**The proof** is two trades, both signed by one holder, each giving the same
+box at the same revision from that holder, to two different counterparties,
+for windows that overlap. Anyone can check it with the two trades and nothing
+else (`Equivocates`). A device that follows rules 1, 2 and 5 of "The device"
+never makes one.
+
+- **Why windows.** A holder may offer a box, see the offer lapse, and offer it
+  again, which is no fraud. Two windows that overlap are two binding offers at
+  once.
+- **Why `not_before` is enforced.** A holder cannot dodge the proof by signing
+  the second trade for a later window: then it cannot settle until the first
+  window is over. And since the other side's device signs no trade whose
+  window starts later than now, a second trade whose window ends before the
+  first one starts could only have settled before the first was signed: that
+  is a stale copy, not a double sale.
+- **Why one counterparty is no proof.** Two trades of one box with B are a
+  renegotiation. B signed both, so B chose; whichever settles first wins. With
+  a lock, only the one that spent B's reservation can move the box.
+
+When B's trade fails as `equivocation`, the book returns the trade that won,
+and B holds A's two signatures. The trade that won stays settled: C may be
+honest, and a settled trade that could be undone would make `settled` mean
+nothing. What follows, a ban, a refund, compensation, is the application's
+policy.
+
+A stale copy, where the box moved in a trade whose window ended before this one
+began, fails as `spent` with no proof: the holder may not have known the other
+side settled.
+
+### What trading cannot do
+
+- **Stop a double sale offline without a lock.** Only a lock can. Without one,
+  the status is `accepted`, and must read as not final.
+- **Make the exchange fair.** Someone signs first. The second signer can keep
+  their signature back and decide, until `expires`, whether to settle: a free
+  option on the first signer's boxes. Keep windows short when someone is
+  online, and no longer than needed when not.
+- **Make the issuer settle.** It can refuse, or rewrite a box first: it holds
+  the main key. A refusal shows, as a signed lock and a signed trade
+  unhonoured. Two locks of one box at once, or a lock and a trade settled
+  within it that does not name its reservation, all signed by the issuer, are
+  proof that it cheated.
+- **Stop other rewrites from failing an accepted trade.** If the application
+  rewrites a box when its holder asks, for an upgrade or an account recovery,
+  that is a way to fail an accepted trade with no proof. Move boxes only
+  through trades where possible, and hold recovery back for the longest window
+  allowed, unless the key was stolen. A lock blocks all of it.
+- **Protect a stolen holder key.** It can sign away every box it holds. Rotate
+  it: rewrite its boxes to a new holder.
+- **Tell two devices apart.** One holder key on two devices breaks rules 2 and
+  3: they can sign conflicting trades by mistake, which reads as fraud, and
+  each can spend the same reservation once. That is why rule 4 keeps the key
+  on one device.
+- **Trust the device's clock.** Statuses use it; the book's decides. Leave a
+  margin before a deadline, and set the clock when online.
+- **Mix books.** Every key a device pins for trading must belong to one issuer
+  with one book: a receipt under one key says that the book of that key moved
+  every box.
+- **Enforce the memo.** A payment outside the system is between the parties.
+  The memo shows what they signed.
+
+### The book
+
+A ledger that trades is a **book**. It has one clock, its own, for every check
+(`now` below), and adds to the table of "One time":
+
+```sql
+ALTER TABLE honeypot_boxes
+  ADD COLUMN traded           bigint NOT NULL DEFAULT 0,  -- the revision the last trade left
+  ADD COLUMN lock_to          bytea,                      -- the counterparty of a lock
+  ADD COLUMN lock_reservation bytea,
+  ADD COLUMN lock_expires     bigint;                     -- unix seconds
+CREATE TABLE honeypot_trades (
+  trade_id   bytea  PRIMARY KEY,
+  trade      bytea  NOT NULL,      -- as signed: proof against its holders
+  settled_at bigint NOT NULL
+);
+CREATE TABLE honeypot_spends (
+  box_id   bytea  NOT NULL,
+  revision bigint NOT NULL,        -- the revision a trade moved it on from
+  trade_id bytea  NOT NULL REFERENCES honeypot_trades,
+  PRIMARY KEY (box_id, revision)
+);
+
+-- now: floor(extract(epoch FROM now()))::bigint
+
+-- Advance and Claim respect locks, and Advance respects trades.
+-- No row back from Advance: locked, or below the last trade; read the row to tell.
+-- No row back from Claim: stale, or locked and unclaimed; read the row to tell.
+INSERT INTO honeypot_boxes (box_id, revision) VALUES ($1, $2 + 1)
+ON CONFLICT (box_id) DO UPDATE
+  SET revision = GREATEST(honeypot_boxes.revision, $2) + 1
+  WHERE COALESCE(honeypot_boxes.lock_expires, 0) <= now AND honeypot_boxes.traded <= $2
+RETURNING revision;
+
+INSERT INTO honeypot_boxes (box_id, revision, owner) VALUES ($1, $2, $3)
+ON CONFLICT (box_id) DO UPDATE
+  SET owner = COALESCE(honeypot_boxes.owner, $3)
+  WHERE honeypot_boxes.revision <= $2
+    AND (honeypot_boxes.owner IS NOT NULL OR COALESCE(honeypot_boxes.lock_expires, 0) <= now)
+RETURNING owner;
+
+-- Lock(box_id, revision, to, reservation, expires): the expiry on record, and
+-- whether the box was claimed. Refuse expires <= now first. No row back:
+-- stale, or locked by another lock.
+INSERT INTO honeypot_boxes (box_id, revision, lock_to, lock_reservation, lock_expires)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (box_id) DO UPDATE
+  SET revision = $2, lock_to = $3, lock_reservation = $4,
+      lock_expires = CASE WHEN COALESCE(honeypot_boxes.lock_expires, 0) > now
+                          THEN GREATEST(honeypot_boxes.lock_expires, $5) ELSE $5 END
+  WHERE honeypot_boxes.revision <= $2
+    AND (COALESCE(honeypot_boxes.lock_expires, 0) <= now
+         OR (honeypot_boxes.lock_to = $3 AND honeypot_boxes.lock_reservation = $4))
+RETURNING lock_expires, owner IS NOT NULL;
+
+-- Settle: one transaction. First every box, in box_id order, so that two
+-- settlements never deadlock:
+INSERT INTO honeypot_boxes (box_id, revision) VALUES ($box, $rev) ON CONFLICT DO NOTHING;
+SELECT revision, owner, lock_to, lock_reservation, lock_expires
+FROM honeypot_boxes WHERE box_id = $box FOR UPDATE;
+-- Then, in this order, ROLLBACK and answer:
+--   SELECT settled_at FROM honeypot_trades WHERE trade_id = $id    a row: that time
+--   now < not_before: early. now >= expires: expired
+--   every box with revision > $rev: spent, each with the trade that moved it:
+--     SELECT trade FROM honeypot_spends JOIN honeypot_trades USING (trade_id)
+--     WHERE box_id = $box AND revision = $rev
+--   any box with $sealed AND owner IS NOT NULL: opened
+--   any box with lock_expires > now AND (lock_to <> $to OR $reservation IS NULL
+--     OR lock_reservation <> $reservation): locked
+--   (the refusals for good come before the one a retry can get past)
+-- Otherwise:
+INSERT INTO honeypot_trades (trade_id, trade, settled_at) VALUES ($id, $trade, now);
+-- and for each box, then COMMIT:
+UPDATE honeypot_boxes
+SET revision = $rev + 1, traded = $rev + 1, lock_to = NULL, lock_reservation = NULL, lock_expires = NULL
+WHERE box_id = $box;
+INSERT INTO honeypot_spends (box_id, revision, trade_id) VALUES ($box, $rev, $id);
+```
+
+These statements replace those of "One time" for every box: a book's Advance
+and Claim must respect locks and trades, and `Rewrite` and `Release` take a
+book wherever trading is on. This is the `Book` of the libraries. Its rows
+outlive the boxes: the trades
+are the proof of a double sale, and losing them makes a settled revision
+settle again. Back it up with the rest of the ledger.
+
 ## Post-quantum
 
 A large quantum computer breaks elliptic curves and RSA (Shor), and speeds up key
@@ -548,7 +1008,7 @@ breaks:
 
 | Used for | Primitive | Against a quantum computer |
 |---|---|---|
-| signatures | ML-DSA-65 (FIPS 204) | built for it, NIST category 3 |
+| signatures: boxes, tickets, holders' trades, locks, receipts | ML-DSA-65 (FIPS 204) | built for it, NIST category 3 |
 | key derivation, draw | HMAC-SHA-256 with 256-bit keys | Grover leaves about 2^128 work |
 | contents | AES-256-GCM | Grover leaves about 2^128 work, category 5 |
 | `box_id`, `key_commit` binding | SHA-256 | collisions rate category 2 |
@@ -586,8 +1046,11 @@ series publishes its choices, and `series` names them:
 | `meta` format | `{"name":"Gold chest"}` |
 | property names | `userId`, `level`, `expires` |
 | caps, and how sold out items are announced | `legendary sword`: 10, on the odds page after an hour |
-| who owns a box | `userId` from sealing on, set later by a rewrite, or whoever claims first |
-| whether a box can be traded, before and after opening | a rewrite of `userId`, or none at all |
+| who owns a box | `userId` from sealing on, set later by a rewrite, a holder key (`holder`), or whoever claims first |
+| whether a box can be traded, before and after opening | with `holder`, by trades; a rewrite of `userId`; or none at all |
+| holder keys | one per account, registered by the application; how a lost one is replaced |
+| trade windows and lock lengths | 10 minutes when one side is online, until midnight when not; locks of at most 7 days |
+| what a settled trade allows outside the system | a payment in the memo, between the parties |
 | what opening grants, and whether it can be undone | the ledger row is final, refunds are the application's |
 | when a box expires | checked before the claim |
 
@@ -653,6 +1116,34 @@ this when no unopened box under that key still matters.
 | Issuer refuses to fill a box with a rare item | **not stopped, only visible**: a signed ticket left unhonoured |
 | Issuer and a fake player of its own choose an item | **not stopped**: the public cannot tell |
 | Time the draw to guess the item | **not claimed**: the walk over the items is not constant time. It takes nanoseconds next to a signature, but limit how often one ticket can be redeemed |
+| Both sign a trade, then the giver sells the box to someone else | **offline without a lock, not stopped**: the status is `accepted`, which is not final. If the windows overlap, the two signed trades are proof. With a lock, the book refuses the other trade |
+| Sell a box that already moved on, from an old copy | the book settles each revision once: `spent`. Offline only a lock shows the box is current |
+| Sell a box as sealed after looking inside | the book refuses a box given sealed that was claimed, and a lock says whether it was |
+| Open, rewrite or lock again a box under a lock | the book refuses all three until the lock expires |
+| Shorten a lock the counterparty relies on | asking again keeps the later expiry |
+| Use a lock up with another trade with the same counterparty, such as an older version of the deal | the box moves only in a trade that names the lock's reservation, and a device signs one trade per reservation |
+| Show a lock again that a trade already used, with an old copy | the device spent the reservation on that trade, so the lock does not count; a device that lost its store holds no reservation at all |
+| Undo a settled trade with a rewrite from an old copy | the book refuses a rewrite from below the revision a trade left |
+| Hide a proof behind another refusal | the book lists every box that moved on, with the trade that moved it |
+| Frame an honest holder, with a refused trade or a window that starts earlier | a device signs nothing that `Equivocates` with a trade it keeps, keeps them until `margin` after they expire, and signs no window that starts more than `margin` away from now |
+| Sign twice with one reservation, after a crash between signing and saving | the spend is saved before the signature leaves the device |
+| Show `locked` for a trade whose window opens later | `locked` needs `not_before <= now` |
+| Make a holder key sign a trade through another use of it | holder signatures use the ML-DSA context `HPTRD001`, and the key signs nothing else |
+| Give a box you do not hold | the signed `holder` of the box must be the giver |
+| Trade a box while a `userId` still claims it | a box with a `userId` cannot be traded |
+| Forge a signature, take one from another trade, or swap the public key | ML-DSA-65 over `trade_body`, and the key must hash to the party's id |
+| Change a trade after the other side signed | both sign every byte of `trade_body` |
+| Settle half a trade | the book checks every box before it moves any |
+| Settle one trade twice, or both sides at once | a trade on record returns its receipt, and the boxes are re-signed the same |
+| Replay a trade after its boxes moved on | it settled once; any other trade of the same revisions is `spent` |
+| Dodge the proof with a later window | `not_before` is enforced: the later trade cannot settle within the first window |
+| Keep your signature back and settle only if prices move | **not stopped**: a free option until `expires`. Keep windows short |
+| Open a box after trading it away sealed | `Release` compares `holder`, and the old revision is stale |
+| A receipt for another trade, or from another issuer | the receipt names `trade_id`, under the key of the trade's first box |
+| A lock from another issuer's key | it must be under the box's own `key_id` |
+| Fail an accepted trade by opening, rewriting or recovering a box | **not stopped, no proof**: `accepted` is not final, and a lock blocks all of it |
+| Issuer locks a box twice at once, or settles against its own lock | two signed documents are proof of fraud |
+| Holder key stolen | **not stopped**: it can sign away every box it holds. Rotate it |
 
 ## Considered and dropped
 
@@ -698,6 +1189,35 @@ this when no unopened box under that key still matters.
   let the key verify without the box, which the signed `key_commit` already gives.
 - **ChaCha20-Poly1305.** As strong, but neither Go's standard library nor WebCrypto
   has it.
+- **Final offline trades without a lock.** Two devices that share nothing cannot
+  stop a holder from signing one box away twice. A secure element with a counter
+  could, but phones offer no ML-DSA in theirs, their attestation is not
+  post-quantum, and a rooted phone defeats it.
+- **Cancelling a signed trade.** The other side may hold both signatures and rely
+  on them: a cancel is the very failure the status exists to rule out. A
+  signature binds until `expires`.
+- **A signed decline, to free an offer early.** A party could sign both a decline
+  and an acceptance, and the blame for a double sale would move. Short windows do
+  the same with less.
+- **The first trade signed wins.** Signatures say what, never when. The first
+  settled wins, and overlapping windows are the proof.
+- **Undoing the trade that won a double sale.** Its counterparty may be honest, and
+  `settled` must stay final.
+- **Chains of transfers, each signed on offline.** No more safety than one trade,
+  and a longer chain to unwind when a fork shows up.
+- **A lock for one trade, or for whoever comes first.** The trade does not exist
+  yet when the lock is taken, and a lock for anyone guarantees no one. The
+  reservation binds the lock to the one trade the counterparty's device signs.
+- **A lock for a counterparty alone.** Another trade with the same counterparty
+  could use it up, an old version of the deal or a used lock shown again, and
+  the trade the device showed as locked would fail.
+- **A device that remembers which locks it relied on.** The obvious way to count
+  a lock once, but a device that lost that memory would trust a used lock. A
+  reservation counts only if the device has it, so losing the store is safe.
+- **A signed holder certificate per account.** Rotation would be cheaper, but an old
+  certificate is the old revision problem again. The holder is on the box.
+- **`userId` and `holder` together.** A trade moves the holder, and the `userId`
+  left behind would still claim the box.
 
 ## Planned
 
@@ -706,16 +1226,20 @@ this when no unopened box under that key still matters.
   prove a batch to everyone, not only to one player, including that a cap was really
   reached, and cover draws with no player present. It can also take the signature off
   each box, leaving a Merkle path of hashes, about 640 bytes for a million boxes.
+- **Trades among three or more holders,** such as a ring of swaps, settled as one.
 - **A key server without signing power:** a service holding only `open_root` can
   release keys but cannot seal boxes or rewrite properties. The derivation already
   allows it.
 
 ## Naming
 
-`HPBOX001` starts every box and `HPTKT001` every ticket, and each is what the
-signature covers first, so a signature for one never verifies as the other.
-`HPBLP001` starts every blueprint. The derivation tags (`HPSIGN01`, `HPROOT01`,
-`HPNONC01`, `HPKEY001`, `HPENC001`, `HPCOMT01`, `HPINPT01`, `HPROLL01`) keep each key
-apart.
+`HPBOX001` starts every box and `HPTKT001` every ticket, `HPLCK001` every lock and
+`HPRCT001` every receipt, the issuer's signed messages, and each is what the
+signature covers first, so a signature for one never verifies as another.
+`HPTRD001` starts every trade, the only thing a holder signs, and is the ML-DSA
+context of a holder's signature. `HPBLP001` starts
+every blueprint, and `HPHLD001` the hash of a holder's public key. The derivation
+tags (`HPSIGN01`, `HPROOT01`, `HPNONC01`, `HPKEY001`, `HPENC001`, `HPCOMT01`,
+`HPINPT01`, `HPROLL01`, `HPHSGN01`) keep each key apart.
 All are versioned: a change to a layout gets a new tag, so old and new boxes can
 never be confused.

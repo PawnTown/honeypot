@@ -20,6 +20,7 @@ const REPO = "https://github.com/PawnTown/honeypot";
 
 const vectors = {
   core: JSON.parse(readFileSync(join(ROOT, "vectors/core.json"), "utf8")),
+  trade: JSON.parse(readFileSync(join(ROOT, "vectors/trade.json"), "utf8")),
 };
 const version = (() => {
   const log = readFileSync(join(ROOT, "CHANGELOG.md"), "utf8");
@@ -29,7 +30,7 @@ const version = (() => {
 // The navigation, in reading order. Each slug is a module in site/pages.
 const NAV = [
   { group: "Start", pages: ["index", "demo", "concepts"] },
-  { group: "Protocol", pages: ["draw", "caps", "properties", "bytes"] },
+  { group: "Protocol", pages: ["draw", "caps", "properties", "trading", "bytes"] },
   { group: "Security", pages: ["security", "attacks"] },
   { group: "Reference", pages: ["libraries"] },
 ];

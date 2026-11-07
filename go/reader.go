@@ -58,6 +58,23 @@ func (r *reader) u32() uint32 {
 	return binary.BigEndian.Uint32(b)
 }
 
+func (r *reader) u64() uint64 {
+	b := r.take(8)
+	if b == nil {
+		return 0
+	}
+	return binary.BigEndian.Uint64(b)
+}
+
+// flag reads a byte that must be 0 or 1.
+func (r *reader) flag() bool {
+	v := r.u8()
+	if v > 1 {
+		r.err = ErrTrade
+	}
+	return v == 1
+}
+
 func (r *reader) array16() (a [16]byte) {
 	copy(a[:], r.take(16))
 	return a
@@ -71,3 +88,12 @@ func (r *reader) array32() (a [32]byte) {
 func appendU16(b []byte, v uint16) []byte { return binary.BigEndian.AppendUint16(b, v) }
 
 func appendU32(b []byte, v uint32) []byte { return binary.BigEndian.AppendUint32(b, v) }
+
+func appendU64(b []byte, v uint64) []byte { return binary.BigEndian.AppendUint64(b, v) }
+
+func appendFlag(b []byte, v bool) []byte {
+	if v {
+		return append(b, 1)
+	}
+	return append(b, 0)
+}

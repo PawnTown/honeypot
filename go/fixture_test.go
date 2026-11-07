@@ -171,3 +171,205 @@ func (c *memCaps) Take(_ [32]byte, item string, cap uint32, draw [32]byte) (uint
 	c.draws[key] = c.taken[item]
 	return c.taken[item], true, nil
 }
+
+// memBook is the smallest Book; a real one is the statements in the spec. Its
+// clock is now, which the tests move.
+type memBook struct {
+	mu     sync.Mutex
+	now    uint64
+	rows   map[[32]byte]*bookRow
+	trades map[[32]byte]bookTrade
+	spends map[spend][32]byte
+	err    error
+}
+
+type bookRow struct {
+	rev     uint32
+	owner   string
+	claimed bool
+	traded  uint32 // the revision the last trade left the box at
+	lockTo  HolderID
+	lockRes [32]byte
+	lockEnd uint64
+}
+
+type spend struct {
+	box [32]byte
+	rev uint32
+}
+
+type bookTrade struct {
+	raw []byte
+	at  uint64
+}
+
+func newBook(now uint64) *memBook {
+	return &memBook{now: now, rows: map[[32]byte]*bookRow{}, trades: map[[32]byte]bookTrade{}, spends: map[spend][32]byte{}}
+}
+
+// row reads a box's row, making it if it is new.
+func (b *memBook) row(id [32]byte, rev uint32) *bookRow {
+	r, ok := b.rows[id]
+	if !ok {
+		r = &bookRow{rev: rev}
+		b.rows[id] = r
+	}
+	return r
+}
+
+func (b *memBook) locked(r *bookRow) bool { return r.lockEnd > b.now }
+
+func (b *memBook) Claim(id [32]byte, rev uint32, owner string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return "", b.err
+	}
+	r := b.row(id, rev)
+	if r.rev > rev {
+		return "", ErrStale
+	}
+	if !r.claimed {
+		if b.locked(r) {
+			return "", ErrLocked
+		}
+		r.owner, r.claimed = owner, true
+	}
+	return r.owner, nil
+}
+
+func (b *memBook) Advance(id [32]byte, rev uint32) (uint32, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return 0, b.err
+	}
+	r := b.row(id, rev)
+	if b.locked(r) {
+		return 0, ErrLocked
+	}
+	if rev < r.traded {
+		return 0, ErrStale
+	}
+	r.rev = max(r.rev, rev) + 1
+	return r.rev, nil
+}
+
+func (b *memBook) Lock(id [32]byte, rev uint32, to HolderID, reservation [32]byte, expires uint64) (uint64, bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return 0, false, b.err
+	}
+	if expires <= b.now {
+		return 0, false, ErrExpired
+	}
+	r := b.row(id, rev)
+	if r.rev > rev {
+		return 0, false, ErrStale
+	}
+	switch {
+	case !b.locked(r):
+		r.lockTo, r.lockRes, r.lockEnd = to, reservation, expires
+	case r.lockTo == to && r.lockRes == reservation:
+		r.lockEnd = max(r.lockEnd, expires)
+	default:
+		return 0, false, ErrLocked
+	}
+	r.rev = rev
+	return r.lockEnd, r.claimed, nil
+}
+
+func (b *memBook) Settle(s Settlement) (uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.err != nil {
+		return 0, b.err
+	}
+	if t, ok := b.trades[s.Trade]; ok {
+		return t.at, nil
+	}
+	if b.now < s.NotBefore {
+		return 0, ErrEarly
+	}
+	if b.now >= s.Expires {
+		return 0, ErrExpired
+	}
+	// Check every box before touching any: all of them move, or none. Every
+	// box that moved on is listed, so a proof is never hidden behind another.
+	c := &Conflict{}
+	for _, m := range s.Moves {
+		if r, ok := b.rows[m.Box]; ok && r.rev > m.Revision {
+			moved := Moved{Box: m.Box}
+			if id, ok := b.spends[spend{m.Box, m.Revision}]; ok {
+				moved.Trade = b.trades[id].raw
+			}
+			c.Moved = append(c.Moved, moved)
+		}
+	}
+	if c.Moved != nil {
+		return 0, c
+	}
+	// A refusal for good comes before one that a retry can get past.
+	for _, m := range s.Moves {
+		if r, ok := b.rows[m.Box]; ok && m.Sealed && r.claimed {
+			return 0, ErrOpened
+		}
+	}
+	for _, m := range s.Moves {
+		if r, ok := b.rows[m.Box]; ok && b.locked(r) && (r.lockTo != m.To || m.Reservation == nil || *m.Reservation != r.lockRes) {
+			return 0, ErrLocked
+		}
+	}
+	for _, m := range s.Moves {
+		r := b.row(m.Box, m.Revision)
+		r.rev, r.traded, r.lockEnd = m.Revision+1, m.Revision+1, 0
+		b.spends[spend{m.Box, m.Revision}] = s.Trade
+	}
+	b.trades[s.Trade] = bookTrade{s.Raw, b.now}
+	return b.now, nil
+}
+
+// Holders and issuers of the trading tests and vectors.
+const (
+	seasonTag = "honeypot test season 2"
+	day       = 86400
+	t0        = 1767225600 // 2026-01-01, when the tests trade
+)
+
+func mustHolder(t testing.TB, tag string) *Holder {
+	t.Helper()
+	h, err := NewHolder(seed(tag))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// held is a chest that belongs to a holder key.
+func held(h *Holder) Spec {
+	s := chest
+	s.Props = map[string]string{PropHolder: h.ID().String()}
+	return s
+}
+
+// signedBy signs a trade by each holder in turn.
+func signedBy(t testing.TB, tr Trade, hs ...*Holder) Trade {
+	t.Helper()
+	for _, h := range hs {
+		var err error
+		if tr, err = h.Sign(tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tr
+}
+
+func mustTrade(t testing.TB, terms Terms) Trade {
+	t.Helper()
+	tr, err := NewTrade(terms)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}

@@ -40,6 +40,20 @@ export const E = {
   claimed: "box already claimed by another owner",
   notOwner: "box is assigned to another user",
   stale: "a newer revision of this box exists",
+  // Trading (spec "Trading"), which the Go and Dart libraries implement.
+  holder: "box has no holder, or also a userId",
+  notParty: "holder is not a party to this trade",
+  trade: "malformed trade",
+  mismatch: "boxes do not match the trade",
+  unsigned: "trade is not signed by both parties",
+  receipt: "receipt is not for this trade",
+  opened: "box was opened, but the trade gives it sealed",
+  lock: "lock does not match the trade",
+  locked: "box is locked for a trade",
+  early: "trade cannot settle yet",
+  expired: "past the end of its window",
+  spent: "a box in this trade has moved on",
+  equivocation: "the holder traded this box to someone else",
 };
 const fail = (message) => {
   throw new Error(`honeypot: ${message}`);

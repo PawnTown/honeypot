@@ -81,8 +81,11 @@ func (is *Issuer) seal(entropy [32]byte, spec Spec, plain []byte) Box {
 }
 
 // signBox signs deterministically: one box at one revision has one signature.
-func (is *Issuer) signBox(b Box) []byte {
-	sig, _ := is.sign.SignDeterministic(b.signed(), nil) // an empty context cannot fail
+func (is *Issuer) signBox(b Box) []byte { return is.signMsg(b.signed()) }
+
+// signMsg signs deterministically, so a retry gives the same bytes.
+func (is *Issuer) signMsg(msg []byte) []byte {
+	sig, _ := is.sign.SignDeterministic(msg, nil) // an empty context cannot fail
 	return sig
 }
 
@@ -116,7 +119,8 @@ func (is *Issuer) Key(b Box) []byte {
 
 // Ledger is the state that signatures and derivation cannot provide: who claimed
 // which box, and which revision is current. Open keys are not stored; this is one
-// row per box that was rewritten or opened.
+// row per box that was rewritten or opened. A Book is a Ledger that can trade
+// as well.
 type Ledger interface {
 	// Claim atomically records owner for the box and returns the owner on
 	// record, which is an earlier one if a claim exists. It returns ErrStale,
@@ -129,14 +133,17 @@ type Ledger interface {
 
 // Release gives owner the open key of a box the first time it is claimed, and
 // again only to the same owner, so a retry after a lost response is safe. A box
-// with a userId goes to that user only, and an old revision is refused, so a
+// with a userId goes to that user only, a box with a holder to that holder only
+// (owner is then its id, as text), and an old revision is refused, so a
 // previous owner cannot come back with the copy they kept.
 func (is *Issuer) Release(l Ledger, b Box, owner string) ([]byte, error) {
 	if err := b.Verify(is.keys()); err != nil {
 		return nil, err
 	}
-	if user, ok := b.Props[PropUser]; ok && user != owner {
-		return nil, ErrNotOwner
+	for _, prop := range []string{PropUser, PropHolder} {
+		if v, ok := b.Props[prop]; ok && v != owner {
+			return nil, ErrNotOwner
+		}
 	}
 	claimant, err := l.Claim(b.ID(), b.Revision, owner)
 	if err != nil {

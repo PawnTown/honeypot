@@ -61,6 +61,7 @@ ${sequence(
 <tr><td>An issuer that cannot pick the winner</td><td>The player adds randomness in a ticket exchange, and each side commits before seeing the other's part.</td></tr>
 <tr><td>Limited items</td><td>An optional cap per item, with numbered serials that prove it.</td></tr>
 <tr><td>Public, tamper-proof facts such as the owner</td><td>Properties anyone can read on the box and only the main key can rewrite.</td></tr>
+<tr><td>Players who own and trade items, even offline</td><td>A holder key on each device. Both sign a trade, a lock taken in advance makes it safe to act on offline, and the issuer settles it all or nothing.</td></tr>
 <tr><td>Safety against quantum computers</td><td>ML-DSA-65 signatures, and everything else is symmetric.</td></tr>
 </table>
 

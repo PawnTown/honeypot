@@ -303,10 +303,13 @@ func verifyFrom(keys map[uint8][]byte, keyID uint8, msg, sig []byte) error {
 }
 
 // verifySig checks an ML-DSA-65 signature (FIPS 204, empty context).
-func verifySig(pub, msg, sig []byte) bool {
+func verifySig(pub, msg, sig []byte) bool { return verifyIn(nil, pub, msg, sig) }
+
+// verifyIn checks an ML-DSA-65 signature made with the given options.
+func verifyIn(opts *mldsa.Options, pub, msg, sig []byte) bool {
 	pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pub)
 	if err != nil {
 		return false
 	}
-	return mldsa.Verify(pk, msg, sig, nil) == nil
+	return mldsa.Verify(pk, msg, sig, opts) == nil
 }

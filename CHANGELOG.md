@@ -18,3 +18,10 @@ First draft of the Honeypot protocol.
 - Conformance vectors (`vectors/`) and 100 % test coverage.
 - Docs site and a live demo running the real protocol in the browser (`site/`), tested
   against the vectors.
+- Ownership and trading: holder keys on the player's device and the `holder`
+  property; trades of any boxes between two holders, all or nothing, signed offline
+  if need be; locks that hold a box for one counterparty and one trade, under a
+  reservation from the counterparty's device; settling, with a receipt;
+  the status of a trade as a device can tell it (`draft`, `offered`, `accepted`,
+  `locked`, `settled`, `expired`); and signed proof when a holder trades one box
+  twice. Go and Dart, with their own vectors (`vectors/trade.json`).

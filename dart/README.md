@@ -48,15 +48,38 @@ final openKey = await issuer.release(ledger, box, 'alice');
 final drawn = box.openItem(keys, blueprint, openKey); // drawn.item, drawn.serial
 ```
 
+Trading, on the player's device, with boxes whose `holder` is the hex of a holder id:
+
+```dart
+final me = Holder(secret); // 32 random bytes, kept in the keychain
+var trade = newTrade(a: me.id, b: theirId, fromA: [Lot(sword, lock: swordLock)],
+    fromB: [Lot(shield, openKey: shieldKey, lock: shieldLock)],
+    notBefore: now, expires: midnight, memo: 'they also pay 5 EUR');
+// spendable: the reservations in this device's store not spent on another trade.
+final held = Holding(boxes: boxes, locks: locks, reservations: spendable);
+final a = trade.assess(keys, held, now: now); // throws if it can never settle
+// First save trade.reservations as spent on trade.id, durably; then sign.
+trade = me.sign(trade);
+// Show a.status as it is: only Status.locked and Status.settled are safe to act on.
+```
+
+The device's rules (one trade per reservation, spent before signing; a holder
+secret and store kept in device-only storage, never in a backup; no trade that
+`equivocates` with one it keeps) are in the spec, "The device". The server settles with
+`settle(book, trade, boxes, [issuer])`, and locks with
+`issuer.lock(book, box, holder, counterparty, reservation, expires)`.
+
 Every check throws a `HoneypotError` with the message of the Go library. There is
 one instance of each, so compare with `==`.
 
 How it differs from Go:
 
-- `Ledger` and `Caps` may answer with a `Future`, since a real one is a database.
+- `Ledger`, `Book` and `Caps` may answer with a `Future`, since a real one is a database.
   So the issuer's methods that use them return futures. The player's checks are
   synchronous.
-- Serials are `BigInt`, since they are `u64`.
+- Serials are `BigInt`, since they are `u64`. Times are `int` unix seconds, which
+  the protocol keeps below 2^53, so they are exact on the web too.
+- A conflict in settling throws a `Conflict`, which carries the trade that won.
 - A blueprint's series must be UTF-8: a Dart string cannot hold anything else.
 
 ## Speed

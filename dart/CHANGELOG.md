@@ -11,5 +11,7 @@ First Dart implementation of the Honeypot protocol.
   open keys and the one-time release, with a ledger and caps in memory.
 - Pure Dart, for Flutter and the VM: ML-DSA-65 from `pqcrypto`, AES-256-GCM from
   `pointycastle`.
+- Trading: holder keys, `newTrade`, signing and `assess` on the device, locks,
+  `settle` with a receipt, `equivocates`, and a book in memory (`MemBook`).
 - Passes the conformance vectors byte for byte, signatures included, with 100 %
   test coverage.

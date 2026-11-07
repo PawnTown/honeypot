@@ -48,12 +48,13 @@ drawn, err := box.OpenItem(keys, blueprint, openKey)`)}</code></pre>
 <tr><td>Always</td><td>The main key, in a KMS. Open keys are never stored.</td></tr>
 <tr><td>A box is rewritten or opened</td><td>One row in the ledger.</td></tr>
 <tr><td>A blueprint has caps</td><td>One row per draw, and a counter per item.</td></tr>
+<tr><td>A box is locked or traded</td><td>Its row in the ledger, and each settled trade as signed, kept as proof.</td></tr>
 <tr><td>A box exists, unopened, never rewritten, no caps</td><td>Nothing.</td></tr>
 </table>
-<p>The ledger and the counter are two small interfaces, <code>Ledger</code> and <code>Caps</code>, and the statements for Postgres are in the <a href="${REPO}/blob/main/spec/HONEYPOT.md">specification</a>.</p>
+<p>The ledger and the counter are small interfaces, <code>Ledger</code> (or <code>Book</code>, a ledger that trades) and <code>Caps</code>, and the statements for Postgres are in the <a href="${REPO}/blob/main/spec/HONEYPOT.md">specification</a>.</p>
 
 <h2>Other languages</h2>
-<p>Every implementation must reproduce <a href="${REPO}/tree/main/vectors"><code>vectors/core.json</code></a> exactly. The JavaScript behind the <a href="demo.html">demo</a> is tested against it on every push, but it is written for the demo and is not a published library.</p>
+<p>Every implementation must reproduce <a href="${REPO}/tree/main/vectors"><code>vectors/core.json</code></a> and <code>vectors/trade.json</code> exactly. The JavaScript behind the <a href="demo.html">demo</a> is tested against the first on every push, but it is written for the demo, has no trading, and is not a published library.</p>
 ${callout("warn", "Draft", `<p>The byte formats can still change until the first release. A changed layout gets a new tag, so old and new boxes can never be confused.</p>`)}
 `,
 };

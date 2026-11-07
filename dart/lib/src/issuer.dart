@@ -209,14 +209,50 @@ class Issuer {
 
   /// Gives [owner] the open key of a box the first time it is claimed, and
   /// again only to the same owner, so a retry after a lost response is safe. A
-  /// box with a userId goes to that user only, and an old revision is refused,
-  /// so a previous owner cannot come back with the copy they kept.
+  /// box with a userId goes to that user only, a box with a holder to that
+  /// holder only ([owner] is then its id in hex), and an old revision is
+  /// refused, so a previous owner cannot come back with the copy they kept.
   Future<Uint8List> release(Ledger l, Box b, String owner) async {
     b.verify(keys);
-    final user = b.props[propUser];
-    if (user != null && user != owner) throw HoneypotError.notOwner;
+    for (final prop in [propUser, propHolder]) {
+      final v = b.props[prop];
+      if (v != null && v != owner) throw HoneypotError.notOwner;
+    }
     if (await l.claim(b.id, b.revision, owner) != owner) throw HoneypotError.claimed;
     return key(b);
+  }
+
+  /// Locks a box for a counterparty, under a [reservation] the counterparty's
+  /// device made, until [expires], in unix seconds (spec "Locks"): until then
+  /// only a trade with that counterparty that names the reservation moves it,
+  /// nobody can open it, and nobody can rewrite it, so the trade can be relied
+  /// on offline. [holder] is who the application authenticated, and must hold
+  /// the box. Asking again returns the same lock, or one with a later expiry.
+  /// It never shortens a lock someone may already rely on.
+  Future<Lock> lock(Book book, Box b, List<int> holder, List<int> to, List<int> reservation, int expires) async {
+    b.verify(keys);
+    if (!_same(_holderOf(b), holder)) throw HoneypotError.notOwner;
+    final bad = to.length != 32 || _same(to, holder) || reservation.length != 32 || expires < 0 || expires > maxTime;
+    if (bad) throw HoneypotError.trade;
+    final got = await book.lock(b.id, b.revision, Uint8List.fromList(to), Uint8List.fromList(reservation), expires);
+    final l = Lock(
+      keyId: keyId,
+      box: b.id,
+      revision: b.revision,
+      holder: Uint8List.fromList(holder),
+      counterparty: Uint8List.fromList(to),
+      reservation: Uint8List.fromList(reservation),
+      expires: got.expires,
+      opened: got.opened,
+      sig: Uint8List(0),
+    );
+    return l._withSig(sign(l.signed));
+  }
+
+  /// The box at its next revision, held by [to], for a settled trade.
+  Box _handOver(Box b, Uint8List to) {
+    final next = b.copyWith(revision: b.revision + 1, props: {...b.props, propHolder: toHex(to)});
+    return next.copyWith(sig: signBox(next));
   }
 }
 

@@ -17,6 +17,15 @@ const int maxSize = 65535 - 16;
 /// key to this user only.
 const String propUser = 'userId';
 
+/// The property that gives a box to a holder key (spec "Holders"): only that
+/// key can trade the box, and [Issuer.release] gives the open key to that
+/// holder only. A box that can be traded has it, and no userId.
+const String propHolder = 'holder';
+
+/// The latest time a trade, lock or receipt can name, in unix seconds:
+/// 2^53 - 1, so that every language reads it exactly.
+const int maxTime = 9007199254740991;
+
 /// Starts every box (spec "Naming"). A changed layout gets a new tag.
 const String tagBox = 'HPBOX001';
 
@@ -25,6 +34,15 @@ const String tagTicket = 'HPTKT001';
 
 /// Starts every blueprint.
 const String tagBlueprint = 'HPBLP001';
+
+/// Starts every trade.
+const String tagTrade = 'HPTRD001';
+
+/// Starts every lock.
+const String tagLock = 'HPLCK001';
+
+/// Starts every receipt.
+const String tagReceipt = 'HPRCT001';
 
 // Derivation tags (spec "Keys").
 const String _tagSign = 'HPSIGN01';
@@ -35,6 +53,8 @@ const String _tagEnc = 'HPENC001';
 const String _tagCommit = 'HPCOMT01';
 const String _tagInput = 'HPINPT01';
 const String _tagRoll = 'HPROLL01';
+const String _tagHolderSign = 'HPHSGN01';
+const String _tagHolderId = 'HPHLD001';
 
 /// A Honeypot error. [message] is the one of the Go and JavaScript libraries,
 /// [code] the name of the JavaScript library's error. There is one instance of
@@ -69,6 +89,19 @@ final class HoneypotError implements Exception {
   static final claimed = HoneypotError._('claimed', 'box already claimed by another owner');
   static final notOwner = HoneypotError._('notOwner', 'box is assigned to another user');
   static final stale = HoneypotError._('stale', 'a newer revision of this box exists');
+  static final holder = HoneypotError._('holder', 'box has no holder, or also a userId');
+  static final notParty = HoneypotError._('notParty', 'holder is not a party to this trade');
+  static final trade = HoneypotError._('trade', 'malformed trade');
+  static final mismatch = HoneypotError._('mismatch', 'boxes do not match the trade');
+  static final unsigned = HoneypotError._('unsigned', 'trade is not signed by both parties');
+  static final receipt = HoneypotError._('receipt', 'receipt is not for this trade');
+  static final opened = HoneypotError._('opened', 'box was opened, but the trade gives it sealed');
+  static final lock = HoneypotError._('lock', 'lock does not match the trade');
+  static final locked = HoneypotError._('locked', 'box is locked for a trade');
+  static final early = HoneypotError._('early', 'trade cannot settle yet');
+  static final expired = HoneypotError._('expired', 'past the end of its window');
+  static final spent = HoneypotError._('spent', 'a box in this trade has moved on');
+  static final equivocation = HoneypotError._('equivocation', 'the holder traded this box to someone else');
 
   /// Every error.
   static final List<HoneypotError> values = List.unmodifiable([
@@ -96,6 +129,19 @@ final class HoneypotError implements Exception {
     claimed,
     notOwner,
     stale,
+    holder,
+    notParty,
+    trade,
+    mismatch,
+    unsigned,
+    receipt,
+    opened,
+    lock,
+    locked,
+    early,
+    expired,
+    spent,
+    equivocation,
   ]);
 
   @override
@@ -129,6 +175,13 @@ Uint8List _cat(List<List<int>> parts) {
 Uint8List _u8(int v) => Uint8List.fromList([v & 0xff]);
 Uint8List _u16(int v) => Uint8List.fromList([(v >> 8) & 0xff, v & 0xff]);
 Uint8List _u32(int v) => Uint8List.fromList([(v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff]);
+
+/// A time, at most [maxTime], as a u64. Arithmetic rather than shifts, so it
+/// holds on the web too.
+Uint8List _time(int v) => _cat([_u32(v ~/ 0x100000000), _u32(v % 0x100000000)]);
+
+Uint8List _flag(bool v) => _u8(v ? 1 : 0);
+
 Uint8List _u64(BigInt v) => Uint8List.fromList([for (var i = 56; i >= 0; i -= 8) ((v >> i) & BigInt.from(0xff)).toInt()]);
 
 /// The first 8 bytes of [b], big-endian.
@@ -214,6 +267,21 @@ class _Reader {
   int u32() {
     final x = take(4);
     return x[0] << 24 | x[1] << 16 | x[2] << 8 | x[3];
+  }
+
+  /// A u64 time. Anything past [maxTime] reads as maxTime + 1, which every
+  /// check refuses, without overflowing.
+  int time() {
+    final hi = u32();
+    final lo = u32();
+    return hi >= 0x200000 ? maxTime + 1 : hi * 0x100000000 + lo;
+  }
+
+  /// A byte that must be 0 or 1.
+  bool flag() {
+    final v = u8();
+    if (v > 1) err = HoneypotError.trade;
+    return v == 1;
   }
 
   void tag(String want) {
