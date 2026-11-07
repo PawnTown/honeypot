@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"slices"
+	"unicode/utf8"
 )
 
 // PropHolder is the property that gives a box to a holder key (spec "Holders"):
@@ -19,6 +21,10 @@ const (
 	tagHolderID   = "HPHLD001"
 )
 
+// TagProof starts what a holder signs to prove its key belongs to an account
+// (spec "Holders"), and is the ML-DSA context of that signature.
+const TagProof = "HPPRF001"
+
 var (
 	// ErrHolder is a box that cannot be traded: it has no holder, a holder that
 	// is not 64 lowercase hex digits, or a userId as well.
@@ -30,6 +36,10 @@ var (
 // holderContext is the ML-DSA context of every holder signature, so a holder key
 // used for anything else, against the rules, still cannot be made to sign a trade.
 var holderContext = &mldsa.Options{Context: TagTrade}
+
+// proofContext keeps a proof apart from a trade by its context as well as by
+// its tag.
+var proofContext = &mldsa.Options{Context: TagProof}
 
 // HolderID names a holder: the hash of its public key. The holder property
 // holds it as lowercase hex.
@@ -79,6 +89,33 @@ func (h *Holder) Sign(t Trade) (Trade, error) {
 	sig, _ := h.sign.SignDeterministic(t.body(), holderContext) // a short context cannot fail
 	t.Sigs[i] = Signature{Public: h.Public(), Sig: sig}
 	return t, nil
+}
+
+// proofOf is what a holder signs to prove its key belongs to an account.
+func proofOf(id HolderID, account string) ([]byte, error) {
+	if len(account) > math.MaxUint8 || !utf8.ValidString(account) {
+		return nil, ErrTrade
+	}
+	out := append(append([]byte(TagProof), id[:]...), byte(len(account)))
+	return append(out, account...), nil
+}
+
+// Prove signs, with the holder key, that it belongs to account: what an issuer
+// asks for before it registers the key, so that nobody registers a key that
+// is not theirs. account is at most 255 bytes of UTF-8.
+func (h *Holder) Prove(account string) ([]byte, error) {
+	msg, err := proofOf(h.ID(), account)
+	if err != nil {
+		return nil, err
+	}
+	sig, _ := h.sign.SignDeterministic(msg, proofContext) // a short context cannot fail
+	return sig, nil
+}
+
+// VerifyProof checks a holder's proof that its public key belongs to account.
+func VerifyProof(public []byte, account string, sig []byte) bool {
+	msg, err := proofOf(HolderOf(public), account)
+	return err == nil && verifyIn(proofContext, public, msg, sig)
 }
 
 // holderOf is the holder a box belongs to.

@@ -153,6 +153,18 @@ void main() {
     expect(a.publicKey, isNot(Issuer(1, seed('a')).publicKey));
   });
 
+  test('a holder proves its key belongs to an account', () {
+    final a = Holder(seed('a')), b = Holder(seed('b'));
+    final sig = a.prove('alice');
+    expect(verifyProof(a.publicKey, 'alice', sig), isTrue);
+    expect(hex(a.prove('alice')), hex(sig));
+    expect(verifyProof(a.publicKey, 'mallory', sig), isFalse);
+    expect(verifyProof(b.publicKey, 'alice', sig), isFalse);
+    expect(verifyProof(a.publicKey, 'x' * 256, sig), isFalse);
+    expect(verifyProof(a.publicKey, '\uD800', sig), isFalse);
+    expect(() => a.prove('x' * 256), fails(HoneypotError.trade));
+  });
+
   test('only a box with a holder and no userId can be traded', () async {
     final m = await market();
     final id = hex(m.alice.id);

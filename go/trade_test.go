@@ -137,6 +137,40 @@ func TestHolder(t *testing.T) {
 	}
 }
 
+func TestHolderProof(t *testing.T) {
+	a, b := mustHolder(t, "a"), mustHolder(t, "b")
+	sig, err := a.Prove("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !VerifyProof(a.Public(), "alice", sig) {
+		t.Fatal("a proof verifies")
+	}
+	again, _ := a.Prove("alice")
+	if !bytes.Equal(again, sig) {
+		t.Fatal("one proof per account")
+	}
+	for name, ok := range map[string]bool{
+		"another account": VerifyProof(a.Public(), "mallory", sig),
+		"another key":     VerifyProof(b.Public(), "alice", sig),
+		"too long":        VerifyProof(a.Public(), strings.Repeat("x", 256), sig),
+		"not text":        VerifyProof(a.Public(), "\xff", sig),
+	} {
+		if ok {
+			t.Fatalf("%s verified", name)
+		}
+	}
+	// A proof is no trade signature, and a trade signature no proof.
+	msg, _ := proofOf(a.ID(), "alice")
+	plain, _ := a.sign.SignDeterministic(msg, holderContext)
+	if VerifyProof(a.Public(), "alice", plain) {
+		t.Fatal("a signature under the trade context proves nothing")
+	}
+	if _, err := a.Prove(strings.Repeat("x", 256)); !errors.Is(err, ErrTrade) {
+		t.Fatalf("%v", err)
+	}
+}
+
 func TestHolderProperty(t *testing.T) {
 	m := newMarket(t)
 	id := m.alice.ID().String()

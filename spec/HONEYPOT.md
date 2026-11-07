@@ -566,8 +566,22 @@ holder_id   = SHA-256("HPHLD001" | holder public key)
 
 The property **`holder`** gives a box to a holder. Its value is `holder_id` as
 64 lowercase hex digits. The issuer sets it like any other property: when it
-seals or draws the box, or in a rewrite. The application registers which
-holder public key belongs to which account. A box with a `holder`:
+seals or draws the box, or in a rewrite.
+
+The application registers which holder public key belongs to which account,
+and asks the key to prove it first:
+
+```
+proof = "HPPRF001" | holder_id [32] | account (u8 length + UTF-8)
+sig   = ML-DSA-65(holder key, proof), context "HPPRF001"
+```
+
+A key is bound to the first account that proves it, for good. An account that
+replaces its key keeps the old one too: whatever is still on its way to the old
+key reaches that account, and nobody else can take the old key up. A box that
+names an old key is rewritten to the new one.
+
+A box with a `holder`:
 
 - **can be traded,** if it has no `userId` as well. A trade moves `holder`, and
   a `userId` left behind would still claim the box, so a box with both is
@@ -576,9 +590,10 @@ holder public key belongs to which account. A box with a `holder`:
   claimant as it compares `userId`; the application authenticates the
   claimant as the account that holds the key.
 
-A holder key signs trades and nothing else. Its signatures use the ML-DSA
-context `HPTRD001`, so even a key an application also used for something
-else, against this rule, cannot be made to sign a trade there.
+A holder key signs trades and its proofs, and nothing else. Its signatures
+use the ML-DSA context `HPTRD001` and `HPPRF001`, so even a key an application
+also used for something else, against this rule, cannot be made to sign a
+trade there.
 
 One holder key per account, on one device, is simplest. A lost device means a
 new key: the issuer rewrites the old holder's boxes to the new one (see "What
@@ -1144,6 +1159,7 @@ this when no unopened box under that key still matters.
 | Fail an accepted trade by opening, rewriting or recovering a box | **not stopped, no proof**: `accepted` is not final, and a lock blocks all of it |
 | Issuer locks a box twice at once, or settles against its own lock | two signed documents are proof of fraud |
 | Holder key stolen | **not stopped**: it can sign away every box it holds. Rotate it |
+| Register someone else's key, or a key its account replaced, and receive what is on its way to it | a key is registered only with its proof, and stays bound to its first account for good |
 
 ## Considered and dropped
 
@@ -1236,8 +1252,8 @@ this when no unopened box under that key still matters.
 `HPBOX001` starts every box and `HPTKT001` every ticket, `HPLCK001` every lock and
 `HPRCT001` every receipt, the issuer's signed messages, and each is what the
 signature covers first, so a signature for one never verifies as another.
-`HPTRD001` starts every trade, the only thing a holder signs, and is the ML-DSA
-context of a holder's signature. `HPBLP001` starts
+`HPTRD001` starts every trade and `HPPRF001` every proof, the only things a
+holder signs, and each is the ML-DSA context of its signature too. `HPBLP001` starts
 every blueprint, and `HPHLD001` the hash of a holder's public key. The derivation
 tags (`HPSIGN01`, `HPROOT01`, `HPNONC01`, `HPKEY001`, `HPENC001`, `HPCOMT01`,
 `HPINPT01`, `HPROLL01`, `HPHSGN01`) keep each key apart.

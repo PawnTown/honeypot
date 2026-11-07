@@ -424,6 +424,9 @@ type holderVector struct {
 	Secret string `json:"secret"`
 	Public string `json:"public"`
 	ID     string `json:"id"`
+	// Proof is the holder's proof that its key belongs to the account named
+	// like the holder.
+	Proof string `json:"proof"`
 }
 
 type tradeBoxVector struct {
@@ -486,7 +489,11 @@ func buildTrade(t *testing.T) map[string]any {
 	holders := map[string]holderVector{}
 	for name, hd := range map[string]*Holder{"alice": m.alice, "bob": m.bob, "carol": m.carol} {
 		id := hd.ID()
-		holders[name] = holderVector{h(seed("honeypot test " + name)), h(hd.Public()), h(id[:])}
+		proof, err := hd.Prove(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		holders[name] = holderVector{h(seed("honeypot test " + name)), h(hd.Public()), h(id[:]), h(proof)}
 	}
 	v["holders"] = holders
 	v["reservations"] = map[string]string{"alice": h(m.aliceRes[:]), "bob": h(m.bobRes[:])}
@@ -725,6 +732,9 @@ func TestTradeVectorsVerify(t *testing.T) {
 		}
 		if id := HolderOf(unhex(hv.Public)); h(id[:]) != hv.ID {
 			t.Fatalf("%s: id", name)
+		}
+		if !VerifyProof(unhex(hv.Public), name, unhex(hv.Proof)) {
+			t.Fatalf("%s: proof", name)
 		}
 	}
 	boxes := map[string]Box{}

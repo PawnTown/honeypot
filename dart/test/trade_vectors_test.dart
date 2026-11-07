@@ -32,6 +32,8 @@ void main() {
       expect(toHex(holders[name]!.publicKey), h['public'], reason: name);
       expect(toHex(holders[name]!.id), h['id'], reason: name);
       expect(toHex(holderId(fromHex(h['public'] as String))), h['id'], reason: name);
+      expect(toHex(holders[name]!.prove(name)), h['proof'], reason: name);
+      expect(verifyProof(fromHex(h['public'] as String), name, fromHex(h['proof'] as String)), isTrue, reason: name);
     }
   });
 
